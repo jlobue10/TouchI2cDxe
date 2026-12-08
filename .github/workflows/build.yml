@@ -5,11 +5,10 @@ permissions:
 
 on:
   push:
-    branches: [ main, dev, add-lenovo-miix-320 ]
+    branches: [ main, dev ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, dev ]
-  workflow_dispatch:
 
 jobs:
   build:
