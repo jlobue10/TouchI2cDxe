@@ -169,12 +169,14 @@
 //     bring-up (scenario a). The firmware also publishes an EFI I2C master on
 //     Pci(0x18,0x6). Atom-generation LPSS: private block at BAR0 + 0x800,
 //     100 MHz reference clock (IntelLpss.h). The firmware runs its own I2C
-//     stack and touch driver on this controller (a pre-existing
-//     AbsolutePointer, one EFI_I2C_IO device, I2C host/master on every
-//     LPSS function), so the profile sets PreferFwI2c: transfers queue
-//     through the firmware's I2C host instead of a second master driving
-//     the same DesignWare block behind it (v17 did that; the next Linux
-//     boot froze). Matched by product only:
+//     stack on this controller (EFI I2C host/master on every LPSS function,
+//     plus one enumerated EFI_I2C_IO device on Pci(0x18,0x6)), but no touch
+//     driver: the one pre-existing AbsolutePointer has no device path, i.e.
+//     it is the console splitter. The profile sets PreferFwI2c: transfers
+//     queue through the firmware's I2C host instead of a second master
+//     driving the same DesignWare block behind it (v17 did that; the next
+//     Linux boot froze), and if that host is missing the profile waits for
+//     it rather than falling back to MMIO. Matched by product only:
 //     LNVNB161216 is a generic Lenovo board name shared by many models, and
 //     baseboard matching is a prefix match. The panel is native portrait
 //     (kernel quirk lcd800x1280_rightside_up for 80XF), so the generic
@@ -296,7 +298,7 @@ STATIC EFI_GUID  mTouchInstanceGuid = {
   0x59ba4d4e, 0xedb9, 0x4640, { 0xb3, 0x83, 0x5b, 0x06, 0x81, 0xda, 0x9a, 0x58 }
 };
 
-#define TOUCH_DRIVER_VERSION  "v18"
+#define TOUCH_DRIVER_VERSION  "v19"
 
 //
 // Poll no faster than every 10 ms (EFI timer units are 100 ns). The final
@@ -1087,6 +1089,26 @@ TouchIntelFwProbe (
 
   I2cBusSelectFirmware (&Dev->FwBus, SlaveAddr);
   Status = I2cHidReadDescriptor (0, HidDescReg, &Dev->HidDesc);
+  if ((Status == EFI_UNSUPPORTED) &&
+      ((Dev->AttemptCount <= 3) || ((Dev->AttemptCount % 10) == 0))) {
+    CHAR8        Hex[sizeof (I2C_HID_DESCRIPTOR) * 3 + 1];
+    CONST UINT8  *Raw;
+    UINTN        i;
+
+    //
+    // The transfer completed but the descriptor failed validation: record
+    // exactly what came back (fixed 30 bytes) so the cause can be told apart
+    // (all-zero / 0xFF bus, a shifted read, another reader's input report).
+    //
+    Raw = (CONST UINT8 *)&Dev->HidDesc;
+    for (i = 0; i < sizeof (I2C_HID_DESCRIPTOR); i++) {
+      AsciiSPrint (&Hex[i * 3], sizeof (Hex) - i * 3, "%02x ", Raw[i]);
+    }
+    Hex[sizeof (Hex) - 2] = '\0';
+    TouchLog (Dev, "attempt %d: addr 0x%02x reg 0x%04x descriptor rejected, "
+              "raw: %a", (UINT32)Dev->AttemptCount, SlaveAddr, HidDescReg,
+              Hex);
+  }
   if (EFI_ERROR (Status)) {
     I2cBusSelectDesignWare ();
   }
@@ -1169,6 +1191,15 @@ TouchDetect (
           Dev->Profile   = Prof;
           return EFI_SUCCESS;
         }
+        continue;
+      }
+      if (Prof->PreferFwI2c) {
+        //
+        // The firmware owns this controller but has not published its I2C
+        // host (yet). Driving the MMIO directly here is what froze the OS
+        // boot on the Miix (v17), so wait for the next retry instead.
+        //
+        ProfStatus[p] = EFI_NOT_READY;
         continue;
       }
 
@@ -1304,12 +1335,15 @@ TouchDetect (
       }
       continue;
     }
-    if ((Prof->Platform == TouchPlatformIntelLpss) && Prof->PreferFwI2c &&
-        Dev->FwBusFound) {
+    if ((Prof->Platform == TouchPlatformIntelLpss) && Prof->PreferFwI2c) {
       //
       // Alternates through the firmware's I2C host only; the controller is
-      // the firmware's, so no MMIO.
+      // the firmware's, so no MMIO -- and nothing at all this attempt if
+      // the host is not published.
       //
+      if (!Dev->FwBusFound) {
+        continue;
+      }
       for (a = 0; a < ARRAY_SIZE (mCandidateAddrs); a++) {
         for (r = 0; r < ARRAY_SIZE (mCandidateDescRegs); r++) {
           if ((mCandidateAddrs[a] == Prof->SlaveAddr) &&
@@ -1653,6 +1687,27 @@ TouchRetry (
 }
 
 /**
+  TRUE if this machine matches a profile that routes through the firmware's
+  I2C host, where the firmware's own handles are worth logging every boot.
+**/
+STATIC
+BOOLEAN
+TouchFwI2cProfileMatched (
+  VOID
+  )
+{
+  UINTN  p;
+
+  for (p = 0; p < TOUCH_PROFILE_COUNT; p++) {
+    if (mProfiles[p].PreferFwI2c &&
+        TouchProfileMatchesIdentity (&mProfiles[p])) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+/**
   Diagnostics: log the device path of every handle carrying Protocol (at
   most 8), so a firmware-resident touch stack can be identified from the
   ESP log.
@@ -1761,9 +1816,11 @@ TouchI2cDxeEntry (
   }
   TouchLog (Dev, "pre-existing AbsolutePointer handles: %d",
             (UINT32)HandleCount);
-  TouchLogHandlePaths (Dev, &gEfiAbsolutePointerProtocolGuid,
-                       "AbsolutePointer");
-  TouchLogHandlePaths (Dev, &gEfiI2cIoProtocolGuid, "I2C io");
+  if (Dev->Verbose || TouchFwI2cProfileMatched ()) {
+    TouchLogHandlePaths (Dev, &gEfiAbsolutePointerProtocolGuid,
+                         "AbsolutePointer");
+    TouchLogHandlePaths (Dev, &gEfiI2cIoProtocolGuid, "I2C io");
+  }
   {
     UINTN   Masters, Hosts, Ios, i;
 

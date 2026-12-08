@@ -208,7 +208,7 @@ PathHasAcpiNode (
 {
   EFI_DEVICE_PATH_PROTOCOL  *Node;
 
-  if (Path == NULL) {
+  if ((Path == NULL) || !IsDevicePathValid (Path, 0)) {
     return FALSE;
   }
   for (Node = Path; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
@@ -271,7 +271,7 @@ PathIsRootPciFunction (
   UINTN                     PciNodes;
   BOOLEAN                   Match;
 
-  if (Path == NULL) {
+  if ((Path == NULL) || !IsDevicePathValid (Path, 0)) {
     return FALSE;
   }
   PciNodes = 0;
