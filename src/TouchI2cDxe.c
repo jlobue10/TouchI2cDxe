@@ -106,9 +106,11 @@
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 #include <Library/PrintLib.h>
+#include <Library/DevicePathLib.h>
 #include <IndustryStandard/SmBios.h>
 #include <Guid/SmBios.h>
 #include <Protocol/AbsolutePointer.h>
+#include <Protocol/I2cIo.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/LoadedImage.h>
 #include <Protocol/SimpleFileSystem.h>
@@ -166,7 +168,13 @@
 //     report descriptor, wMaxInputLength 67); live at UEFI stage with no
 //     bring-up (scenario a). The firmware also publishes an EFI I2C master on
 //     Pci(0x18,0x6). Atom-generation LPSS: private block at BAR0 + 0x800,
-//     100 MHz reference clock (IntelLpss.h). Matched by product only:
+//     100 MHz reference clock (IntelLpss.h). The firmware runs its own I2C
+//     stack and touch driver on this controller (a pre-existing
+//     AbsolutePointer, one EFI_I2C_IO device, I2C host/master on every
+//     LPSS function), so the profile sets PreferFwI2c: transfers queue
+//     through the firmware's I2C host instead of a second master driving
+//     the same DesignWare block behind it (v17 did that; the next Linux
+//     boot froze). Matched by product only:
 //     LNVNB161216 is a generic Lenovo board name shared by many models, and
 //     baseboard matching is a prefix match. The panel is native portrait
 //     (kernel quirk lcd800x1280_rightside_up for 80XF), so the generic
@@ -226,6 +234,10 @@ typedef struct {
   CONST CHAR8     *AcpiHid;       // MediaTek only: controller's ACPI _HID...
   UINT32          AcpiUid;        // ...and _UID, to find the firmware's
                                   // own EFI I2C host/master for it
+  BOOLEAN         PreferFwI2c;    // Intel only: if the firmware publishes an
+                                  // EFI I2C host/master on the controller's
+                                  // PCI path, use it and never drive the
+                                  // controller's MMIO underneath it
 } TOUCH_PROFILE;
 
 STATIC CONST TOUCH_PROFILE  mProfiles[] = {
@@ -248,7 +260,8 @@ STATIC CONST TOUCH_PROFILE  mProfiles[] = {
     TouchPlatformIntelLpss, 0x51E8, 0x15, 0x0 },
   { "Lenovo Miix 320-10ICR (ELAN 04F3:237C)", "80XF", NULL, NULL,
     0, ELAN_I2C_ADDR, 0x0001, 0, 0,
-    TouchPlatformIntelLpss, 0x22C6, 0x18, 0x6 },
+    TouchPlatformIntelLpss, 0x22C6, 0x18, 0x6,
+    0, NULL, 0, TRUE },
   //
   // MediaTek profile (ARM64): I2cBase is the controller register window,
   // DmaBase its APDMA channel, both from the DSDT. No AOAC, no PCI, no
@@ -274,7 +287,16 @@ STATIC CONST TOUCH_PROFILE  mProfiles[] = {
 
 #define TOUCH_PROFILE_COUNT  ARRAY_SIZE (mProfiles)
 
-#define TOUCH_DRIVER_VERSION  "v17"
+//
+// Private marker installed next to our AbsolutePointer, so a second copy of
+// this driver loaded into the same boot (e.g. by hand from a UEFI Shell)
+// stays inert instead of fighting the first over the same controller.
+//
+STATIC EFI_GUID  mTouchInstanceGuid = {
+  0x59ba4d4e, 0xedb9, 0x4640, { 0xb3, 0x83, 0x5b, 0x06, 0x81, 0xda, 0x9a, 0x58 }
+};
+
+#define TOUCH_DRIVER_VERSION  "v18"
 
 //
 // Poll no faster than every 10 ms (EFI timer units are 100 ns). The final
@@ -1020,6 +1042,58 @@ TouchMtkProbe (
 }
 
 /**
+  One descriptor-read attempt on an Intel profile's controller through the
+  firmware's own EFI I2C host/master for it (matched by the PCI node in its
+  device path), for profiles that set PreferFwI2c. Dev->FwBusFound tells the
+  caller whether the firmware owns the controller; if it does, the caller
+  must not touch the controller's MMIO even when this attempt fails. On
+  failure the default (DesignWare) selection is restored.
+
+  @retval EFI_NOT_FOUND  The firmware publishes no controller here.
+**/
+STATIC
+EFI_STATUS
+TouchIntelFwProbe (
+  IN OUT TOUCH_DEV            *Dev,
+  IN     CONST TOUCH_PROFILE  *Prof,
+  IN     UINT8                SlaveAddr,
+  IN     UINT16               HidDescReg
+  )
+{
+  EFI_STATUS  Status;
+
+  if (!Prof->PreferFwI2c) {
+    Dev->FwBusFound = FALSE;
+    return EFI_NOT_FOUND;
+  }
+  if (!Dev->FwBusSearched) {
+    Dev->FwBusSearched = TRUE;
+    Dev->FwBusFound    = !EFI_ERROR (I2cBusFindFirmwarePciController (
+                                       Prof->PciDev, Prof->PciFunc,
+                                       &Dev->FwBus));
+    if ((Dev->AttemptCount == 1) || ((Dev->AttemptCount % 10) == 0)) {
+      TouchLog (Dev, "profile '%a': firmware EFI I2C controller for "
+                "Pci(0x%x,0x%x): %a",
+                Prof->Name, Prof->PciDev, Prof->PciFunc,
+                Dev->FwBusFound
+                  ? ((Dev->FwBus.Host != NULL) ? "host+master (using host)"
+                                               : "master only (using it)")
+                  : "none; driving the controller via MMIO");
+    }
+  }
+  if (!Dev->FwBusFound) {
+    return EFI_NOT_FOUND;
+  }
+
+  I2cBusSelectFirmware (&Dev->FwBus, SlaveAddr);
+  Status = I2cHidReadDescriptor (0, HidDescReg, &Dev->HidDesc);
+  if (EFI_ERROR (Status)) {
+    I2cBusSelectDesignWare ();
+  }
+  return Status;
+}
+
+/**
   DesignWare timing set for an Intel LPSS controller's reference clock, as
   reported by IntelLpssPrepareI2c (100 MHz on Bay/Cherry Trail, else 133).
 **/
@@ -1080,6 +1154,23 @@ TouchDetect (
     if (Prof->Platform == TouchPlatformIntelLpss) {
       UINTN   IntelBase;
       UINT32  IntelClockHz;
+
+      //
+      // Firmware-owned controller: go through its I2C host and never fall
+      // through to raw MMIO underneath it, whatever the panel answers.
+      //
+      Status = TouchIntelFwProbe (Dev, Prof, Prof->SlaveAddr,
+                                  Prof->HidDescReg);
+      if (Dev->FwBusFound) {
+        ProfStatus[p] = Status;
+        if (!EFI_ERROR (Status)) {
+          Dev->I2cBase   = 0;
+          Dev->SlaveAddr = Prof->SlaveAddr;
+          Dev->Profile   = Prof;
+          return EFI_SUCCESS;
+        }
+        continue;
+      }
 
       //
       // Intel path: locate + power the Serial IO PCI function, then the
@@ -1204,6 +1295,30 @@ TouchDetect (
           if (!EFI_ERROR (TouchMtkProbe (Dev, Prof, mCandidateAddrs[a],
                                          mCandidateDescRegs[r]))) {
             Dev->I2cBase   = Prof->I2cBase;
+            Dev->SlaveAddr = mCandidateAddrs[a];
+            Dev->Profile   = Prof;
+            ProfStatus[p]  = EFI_SUCCESS;
+            return EFI_SUCCESS;
+          }
+        }
+      }
+      continue;
+    }
+    if ((Prof->Platform == TouchPlatformIntelLpss) && Prof->PreferFwI2c &&
+        Dev->FwBusFound) {
+      //
+      // Alternates through the firmware's I2C host only; the controller is
+      // the firmware's, so no MMIO.
+      //
+      for (a = 0; a < ARRAY_SIZE (mCandidateAddrs); a++) {
+        for (r = 0; r < ARRAY_SIZE (mCandidateDescRegs); r++) {
+          if ((mCandidateAddrs[a] == Prof->SlaveAddr) &&
+              (mCandidateDescRegs[r] == Prof->HidDescReg)) {
+            continue;                            // the profile pass did it
+          }
+          if (!EFI_ERROR (TouchIntelFwProbe (Dev, Prof, mCandidateAddrs[a],
+                                             mCandidateDescRegs[r]))) {
+            Dev->I2cBase   = 0;
             Dev->SlaveAddr = mCandidateAddrs[a];
             Dev->Profile   = Prof;
             ProfStatus[p]  = EFI_SUCCESS;
@@ -1537,6 +1652,45 @@ TouchRetry (
   gBS->CloseEvent (Event);
 }
 
+/**
+  Diagnostics: log the device path of every handle carrying Protocol (at
+  most 8), so a firmware-resident touch stack can be identified from the
+  ESP log.
+**/
+STATIC
+VOID
+TouchLogHandlePaths (
+  IN TOUCH_DEV    *Dev,
+  IN EFI_GUID     *Protocol,
+  IN CONST CHAR8  *Label
+  )
+{
+  EFI_HANDLE  *Handles;
+  UINTN       Count;
+  UINTN       i;
+  CHAR16      *Text;
+
+  Handles = NULL;
+  Count   = 0;
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, Protocol, NULL,
+                                          &Count, &Handles))) {
+    return;
+  }
+  for (i = 0; (i < Count) && (i < 8); i++) {
+    EFI_DEVICE_PATH_PROTOCOL  *Path;
+
+    Path = DevicePathFromHandle (Handles[i]);
+    Text = (Path != NULL) ? ConvertDevicePathToText (Path, FALSE, FALSE)
+                          : NULL;
+    TouchLog (Dev, "  %a %d: %s", Label, (UINT32)i,
+              (Text != NULL) ? Text : L"(no device path)");
+    if (Text != NULL) {
+      FreePool (Text);
+    }
+  }
+  FreePool (Handles);
+}
+
 EFI_STATUS
 EFIAPI
 TouchI2cDxeEntry (
@@ -1575,6 +1729,18 @@ TouchI2cDxeEntry (
   TouchLog (Dev, "console output: %a",
             Dev->Verbose ? "on (\\TouchI2c.verbose present)" : "off");
 
+  {
+    VOID  *Marker;
+
+    if (!EFI_ERROR (gBS->LocateProtocol (&mTouchInstanceGuid, NULL,
+                                         &Marker))) {
+      TouchLog (Dev, "another TouchI2cDxe instance is already resident; "
+                "this copy stays inert");
+      FreePool (Dev);
+      return EFI_SUCCESS;
+    }
+  }
+
   TouchReadDmiIdentity ();
   TouchLog (Dev, "DMI product: '%a'; board: '%a'%a",
             mDmiProduct, mDmiBoard,
@@ -1595,6 +1761,9 @@ TouchI2cDxeEntry (
   }
   TouchLog (Dev, "pre-existing AbsolutePointer handles: %d",
             (UINT32)HandleCount);
+  TouchLogHandlePaths (Dev, &gEfiAbsolutePointerProtocolGuid,
+                       "AbsolutePointer");
+  TouchLogHandlePaths (Dev, &gEfiI2cIoProtocolGuid, "I2C io");
   {
     UINTN   Masters, Hosts, Ios, i;
 
@@ -1691,6 +1860,7 @@ TouchI2cDxeEntry (
   Status = gBS->InstallMultipleProtocolInterfaces (
                   &Dev->Handle,
                   &gEfiAbsolutePointerProtocolGuid, &Dev->AbsolutePointer,
+                  &mTouchInstanceGuid, NULL,
                   NULL);
   if (EFI_ERROR (Status)) {
     TouchLog (Dev, "protocol install failed: %r", Status);

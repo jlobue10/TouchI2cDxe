@@ -108,6 +108,22 @@ I2cBusFindFirmwareController (
   );
 
 /**
+  Look for a firmware-published I2C controller whose device path names the
+  root-bus PCI function 00:PciDev.PciFunc (e.g. Pci(0x18,0x6) for the Cherry
+  Trail LPSS I2C6 on the Miix 320), i.e. Intel Serial IO controllers that the
+  firmware enumerates by PCI location rather than by ACPI HID/UID.
+
+  @retval EFI_SUCCESS    Fw filled in.
+  @retval EFI_NOT_FOUND  No controller handle matches.
+**/
+EFI_STATUS
+I2cBusFindFirmwarePciController (
+  IN  UINT8       PciDev,
+  IN  UINT8       PciFunc,
+  OUT I2C_FW_BUS  *Fw
+  );
+
+/**
   Diagnostics: number of handles publishing each firmware I2C protocol
   (master, host, io), plus the device-path text of master handle Index
   (NULL-terminated, allocated with AllocatePool; NULL if none / no path).
