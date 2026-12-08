@@ -208,7 +208,7 @@ PathHasAcpiNode (
 {
   EFI_DEVICE_PATH_PROTOCOL  *Node;
 
-  if (Path == NULL) {
+  if ((Path == NULL) || !IsDevicePathValid (Path, 0)) {
     return FALSE;
   }
   for (Node = Path; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
@@ -252,10 +252,56 @@ PathHasAcpiNode (
   return FALSE;
 }
 
+/**
+  TRUE if the device path's only PCI node is Pci(PciDev, PciFunc), i.e. the
+  function sits directly on the root bus (where every Serial IO I2C
+  controller lives). A path with a second PCI node is a device behind a
+  bridge and never matches.
+**/
+STATIC
+BOOLEAN
+PathIsRootPciFunction (
+  IN EFI_DEVICE_PATH_PROTOCOL  *Path,
+  IN UINT8                     PciDev,
+  IN UINT8                     PciFunc
+  )
+{
+  EFI_DEVICE_PATH_PROTOCOL  *Node;
+  PCI_DEVICE_PATH           *Pci;
+  UINTN                     PciNodes;
+  BOOLEAN                   Match;
+
+  if ((Path == NULL) || !IsDevicePathValid (Path, 0)) {
+    return FALSE;
+  }
+  PciNodes = 0;
+  Match    = FALSE;
+  for (Node = Path; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
+    if ((DevicePathType (Node) != HARDWARE_DEVICE_PATH) ||
+        (DevicePathSubType (Node) != HW_PCI_DP) ||
+        (DevicePathNodeLength (Node) < sizeof (PCI_DEVICE_PATH))) {
+      continue;
+    }
+    Pci = (PCI_DEVICE_PATH *)Node;
+    if (PciNodes == 0) {
+      Match = (BOOLEAN)((Pci->Device == PciDev) && (Pci->Function == PciFunc));
+    }
+    PciNodes++;
+  }
+  return (BOOLEAN)(Match && (PciNodes == 1));
+}
+
+/**
+  Walk the EFI_I2C_MASTER handles and take the first whose device path
+  satisfies the caller's matcher (ACPI HID/UID or root PCI function).
+**/
+STATIC
 EFI_STATUS
-I2cBusFindFirmwareController (
-  IN  CONST CHAR8  *AcpiHid,
+FindFirmwareController (
+  IN  CONST CHAR8  *AcpiHid,   OPTIONAL
   IN  UINT32       AcpiUid,
+  IN  UINT8        PciDev,
+  IN  UINT8        PciFunc,
   OUT I2C_FW_BUS   *Fw
   )
 {
@@ -277,7 +323,8 @@ I2cBusFindFirmwareController (
     EFI_DEVICE_PATH_PROTOCOL  *Path;
 
     Path = DevicePathFromHandle (Handles[i]);
-    if (!PathHasAcpiNode (Path, AcpiHid, AcpiUid)) {
+    if ((AcpiHid != NULL) ? !PathHasAcpiNode (Path, AcpiHid, AcpiUid)
+                          : !PathIsRootPciFunction (Path, PciDev, PciFunc)) {
       continue;
     }
     Fw->Handle = Handles[i];
@@ -292,6 +339,30 @@ I2cBusFindFirmwareController (
   }
   FreePool (Handles);
   return Status;
+}
+
+EFI_STATUS
+I2cBusFindFirmwareController (
+  IN  CONST CHAR8  *AcpiHid,
+  IN  UINT32       AcpiUid,
+  OUT I2C_FW_BUS   *Fw
+  )
+{
+  if (AcpiHid == NULL) {
+    ZeroMem (Fw, sizeof (*Fw));
+    return EFI_NOT_FOUND;
+  }
+  return FindFirmwareController (AcpiHid, AcpiUid, 0, 0, Fw);
+}
+
+EFI_STATUS
+I2cBusFindFirmwarePciController (
+  IN  UINT8       PciDev,
+  IN  UINT8       PciFunc,
+  OUT I2C_FW_BUS  *Fw
+  )
+{
+  return FindFirmwareController (NULL, 0, PciDev, PciFunc, Fw);
 }
 
 STATIC

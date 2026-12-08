@@ -116,6 +116,19 @@ CONST DW_I2C_TIMING  gDwTimingIntelLpss133M = {
   40     // SdaHold ~300 ns
 };
 
+//
+// Intel Atom LPSS (Bay Trail / Cherry Trail): 100 MHz
+// (LPSS_ATOM_I2C_CLOCK_HZ). Counts are Linux i2c-designware-pcidrv.c
+// byt_config, which the Cherry Trail PCI IDs use as well.
+//
+CONST DW_I2C_TIMING  gDwTimingIntelLpss100M = {
+  0x200, // SsHcnt  ~5.1 us high
+  0x200, // SsLcnt  ~5.1 us low
+  0x55,  // FsHcnt  ~0.9 us high
+  0x99,  // FsLcnt  ~1.5 us low
+  0x6    // SdaHold (Linux byt_config value)
+};
+
 EFI_STATUS
 DwI2cInit (
   IN UINTN                Base,

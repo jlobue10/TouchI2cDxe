@@ -160,6 +160,7 @@ typedef struct {
 
 extern CONST DW_I2C_TIMING  gDwTimingAmdFch150M;    // AMD FCH, 150 MHz ref
 extern CONST DW_I2C_TIMING  gDwTimingIntelLpss133M; // Intel Serial IO, 133 MHz
+extern CONST DW_I2C_TIMING  gDwTimingIntelLpss100M; // Bay/Cherry Trail, 100 MHz
 
 //
 // Layer-1 API (DwI2c.c): polled master-mode init and combined transfer.

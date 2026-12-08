@@ -399,16 +399,34 @@ IntelScanSerialIo (
       continue;
     }
 
-    Resets = MmioRead32 ((UINTN)Bar + LPSS_PRIV_RESETS);
-    Print (L"    BAR0 0x%lx, LPSS RESETS 0x%08x%s\n", Bar, Resets,
-           ((Resets & LPSS_PRIV_RESETS_FUNC) == LPSS_PRIV_RESETS_FUNC)
-             ? L" (already released)" : L" (held in reset -- releasing)");
-    if ((Resets & LPSS_PRIV_RESETS_FUNC) != LPSS_PRIV_RESETS_FUNC) {
-      MmioWrite32 ((UINTN)Bar + LPSS_PRIV_RESETS,
-                   LPSS_PRIV_RESETS_FUNC | LPSS_PRIV_RESETS_IDMA);
-      MmioWrite32 ((UINTN)Bar + LPSS_PRIV_REMAP_LO, (UINT32)Bar);
-      MmioWrite32 ((UINTN)Bar + LPSS_PRIV_REMAP_HI,
-                   (UINT32)RShiftU64 (Bar, 32));
+    if (LPSS_IS_ATOM_I2C_DID (Ids >> 16)) {
+      //
+      // Bay Trail / Cherry Trail: private block at BAR0 + 0x800, no REMAP;
+      // the 0x200 range is not the private block on these parts.
+      //
+      Resets = MmioRead32 ((UINTN)Bar + LPSS_ATOM_PRIV_RESETS);
+      Print (L"    BAR0 0x%lx, Atom LPSS RESETS(+0x804) 0x%08x%s\n", Bar, Resets,
+             ((Resets & LPSS_ATOM_PRIV_RESETS_FUNC) == LPSS_ATOM_PRIV_RESETS_FUNC)
+               ? L" (already released)" : L" (held in reset -- releasing)");
+      if ((Resets & LPSS_ATOM_PRIV_RESETS_FUNC) != LPSS_ATOM_PRIV_RESETS_FUNC) {
+        MmioWrite32 ((UINTN)Bar + LPSS_ATOM_PRIV_RESETS,
+                     Resets | LPSS_ATOM_PRIV_RESETS_FUNC);
+        gBS->Stall (1000);
+      }
+      Print (L"    Atom LPSS CLOCK(+0x800) 0x%08x\n",
+             MmioRead32 ((UINTN)Bar + LPSS_ATOM_PRIV_CLOCK));
+    } else {
+      Resets = MmioRead32 ((UINTN)Bar + LPSS_PRIV_RESETS);
+      Print (L"    BAR0 0x%lx, LPSS RESETS 0x%08x%s\n", Bar, Resets,
+             ((Resets & LPSS_PRIV_RESETS_FUNC) == LPSS_PRIV_RESETS_FUNC)
+               ? L" (already released)" : L" (held in reset -- releasing)");
+      if ((Resets & LPSS_PRIV_RESETS_FUNC) != LPSS_PRIV_RESETS_FUNC) {
+        MmioWrite32 ((UINTN)Bar + LPSS_PRIV_RESETS,
+                     LPSS_PRIV_RESETS_FUNC | LPSS_PRIV_RESETS_IDMA);
+        MmioWrite32 ((UINTN)Bar + LPSS_PRIV_REMAP_LO, (UINT32)Bar);
+        MmioWrite32 ((UINTN)Bar + LPSS_PRIV_REMAP_HI,
+                     (UINT32)RShiftU64 (Bar, 32));
+      }
     }
 
     Print (L"    IC_COMP_TYPE = 0x%08x",
@@ -420,8 +438,11 @@ IntelScanSerialIo (
     Print (L"  <- DesignWare I2C present\n");
     *AnyController = TRUE;
 
-    // ~100 kHz counts for the 133 MHz Serial IO reference clock.
-    if (ProbePanelsOnController ((UINTN)Bar, 569, 664)) {
+    // ~100 kHz counts: 100 MHz reference on Bay/Cherry Trail (Linux
+    // byt_config), 133 MHz on newer Serial IO.
+    if (LPSS_IS_ATOM_I2C_DID (Ids >> 16)
+          ? ProbePanelsOnController ((UINTN)Bar, 0x200, 0x200)
+          : ProbePanelsOnController ((UINTN)Bar, 569, 664)) {
       *AnyPanel = TRUE;
     }
   }

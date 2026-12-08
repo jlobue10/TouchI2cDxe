@@ -78,7 +78,8 @@ IntelLpssPrepareI2c (
   IN  UINT8    PciDevice,
   IN  UINT8    PciFunction,
   OUT UINTN    *Base,
-  OUT BOOLEAN  *FreshPowerOn
+  OUT BOOLEAN  *FreshPowerOn,
+  OUT UINT32   *ClockHz
   )
 {
   EFI_STATUS           Status;
@@ -96,6 +97,7 @@ IntelLpssPrepareI2c (
 
   *Base         = 0;
   *FreshPowerOn = FALSE;
+  *ClockHz      = LPSS_I2C_CLOCK_HZ;
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid,
                                     NULL, &HandleCount, &Handles);
@@ -165,6 +167,28 @@ IntelLpssPrepareI2c (
         (VOID)PciIo->Pci.Write (PciIo, EfiPciIoWidthUint16,
                                 PCI_COMMAND_OFFSET, 1, &Command);
       }
+    }
+
+    if (LPSS_IS_ATOM_I2C_DID (PciDid)) {
+      //
+      // Bay Trail / Cherry Trail: private block at +0x800, no REMAP, and the
+      // clock register is only read (it tells 100 from 133 MHz), never
+      // written -- the firmware owns the divider on these parts.
+      //
+      Resets = MmioRead32 ((UINTN)Bar + LPSS_ATOM_PRIV_RESETS);
+      if ((Resets & LPSS_ATOM_PRIV_RESETS_FUNC) != LPSS_ATOM_PRIV_RESETS_FUNC) {
+        MmioWrite32 ((UINTN)Bar + LPSS_ATOM_PRIV_RESETS,
+                     Resets | LPSS_ATOM_PRIV_RESETS_FUNC);
+        gBS->Stall (1000);
+        *FreshPowerOn = TRUE;
+        DEBUG ((DEBUG_INFO, "TouchI2c: Atom LPSS resets released at %lx\n",
+                Bar));
+      }
+      *ClockHz = (MmioRead32 ((UINTN)Bar + LPSS_ATOM_PRIV_CLOCK) != 0)
+                   ? LPSS_I2C_CLOCK_HZ : LPSS_ATOM_I2C_CLOCK_HZ;
+      *Base    = (UINTN)Bar;
+      FreePool (Handles);
+      return EFI_SUCCESS;
     }
 
     //

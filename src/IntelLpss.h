@@ -57,6 +57,27 @@
 //
 #define LPSS_I2C_CLOCK_HZ       133000000
 
+//
+// Atom-generation LPSS (Bay Trail 00:18.x DID 0x0F41-0x0F47, Cherry Trail /
+// Braswell 00:18.x DID 0x22C1-0x22C7) predates the 0x200 private layout
+// above: its private block sits at BAR0 + 0x800 (Linux acpi_lpss.c
+// byt_i2c_dev_desc / bsw_i2c_dev_desc .prv_offset), RESETS is +0x04 there
+// with bit0 = function and bit1 = APB reset (no IDMA bit, no REMAP), and the
+// I2C reference clock is 100 MHz unless the private clock register reads
+// nonzero, in which case Linux byt_i2c_setup() takes it as 133 MHz.
+// The 0x200-0x7FF range on these parts is not the private block, so the
+// newer-PCH writes must never land there.
+//
+#define LPSS_ATOM_PRIV_BASE         0x800
+#define LPSS_ATOM_PRIV_CLOCK        (LPSS_ATOM_PRIV_BASE + 0x00)
+#define LPSS_ATOM_PRIV_RESETS       (LPSS_ATOM_PRIV_BASE + 0x04)
+#define LPSS_ATOM_PRIV_RESETS_FUNC  0x3        // FUNC | APB
+#define LPSS_ATOM_I2C_CLOCK_HZ      100000000
+
+#define LPSS_IS_ATOM_I2C_DID(Did) \
+  ((((Did) >= 0x0F41) && ((Did) <= 0x0F47)) || \
+   (((Did) >= 0x22C1) && ((Did) <= 0x22C7)))
+
 /**
   Find the Serial IO I2C controller at PCI 00:Device.Function, verify its
   device ID, power it to D0, enable memory decode, and release the LPSS
@@ -69,6 +90,8 @@
   @param[out] FreshPowerOn  TRUE if this call released the function reset,
                             i.e. the firmware never ran this controller and
                             its bus timing must be programmed from scratch.
+  @param[out] ClockHz       The controller's I2C reference clock, which picks
+                            the DesignWare timing set for a fresh power-on.
 
   @retval EFI_SUCCESS    Controller is powered, decoded and out of reset.
   @retval EFI_NOT_FOUND  No PciIo handle matches location + IDs (fail closed).
@@ -80,7 +103,8 @@ IntelLpssPrepareI2c (
   IN  UINT8    PciDevice,
   IN  UINT8    PciFunction,
   OUT UINTN    *Base,
-  OUT BOOLEAN  *FreshPowerOn
+  OUT BOOLEAN  *FreshPowerOn,
+  OUT UINT32   *ClockHz
   );
 
 #endif // _INTEL_LPSS_H_
