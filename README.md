@@ -7,9 +7,10 @@
 
 **Status: working on the ROG Xbox Ally X (since v1.0.0), the Steam Deck
 OLED (since v1.1.0), the Steam Deck LCD (since v1.2.0), the ASUS Zenbook
-Pro 14 Duo UX8402VV (since v1.3.1, the first Intel-platform device) and the
-GPD WIN 5 (`G1618-05`, since v1.4.0) — all confirmed on hardware, including the
-portrait-to-landscape rotation on both Decks. v1.4.2 adds the first ARM64
+Pro 14 Duo UX8402VV (since v1.3.1, the first Intel-platform device), the
+GPD WIN 5 (`G1618-05`, since v1.4.0) and the Lenovo Miix 320-10ICR (`80XF`,
+since v1.5.0, the first Cherry Trail device) — all confirmed on hardware,
+including the portrait-to-landscape rotation on both Decks. v1.4.2 adds the first ARM64
 device, the ASUS ProArt P16 `H7607BA` (NVIDIA N1X, MediaTek I2C), as a
 separate `TouchI2cDxe_aa64.efi` build — constants confirmed from its
 DSDT/SSDT and firmware data block, not yet confirmed on hardware.**

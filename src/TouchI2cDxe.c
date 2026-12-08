@@ -298,7 +298,7 @@ STATIC EFI_GUID  mTouchInstanceGuid = {
   0x59ba4d4e, 0xedb9, 0x4640, { 0xb3, 0x83, 0x5b, 0x06, 0x81, 0xda, 0x9a, 0x58 }
 };
 
-#define TOUCH_DRIVER_VERSION  "v19"
+#define TOUCH_DRIVER_VERSION  "v20"
 
 //
 // Poll no faster than every 10 ms (EFI timer units are 100 ns). The final
@@ -1080,7 +1080,7 @@ TouchIntelFwProbe (
                 Dev->FwBusFound
                   ? ((Dev->FwBus.Host != NULL) ? "host+master (using host)"
                                                : "master only (using it)")
-                  : "none; driving the controller via MMIO");
+                  : "none; waiting for it (no MMIO)");
     }
   }
   if (!Dev->FwBusFound) {
