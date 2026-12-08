@@ -31,6 +31,7 @@ Supported devices (the profile table in `src/TouchI2cDxe.c`):
 | Steam Deck OLED (Galileo) | FocalTech FTS3528 | `AMDI0010` I2C1 @ `0xFEDC3000` | `0x38` | confirmed working (incl. portrait→landscape rotation) |
 | Steam Deck LCD (Jupiter) | FocalTech FTS3528 | `AMDI0010` I2C1 @ `0xFEDC3000` | `0x38` | confirmed working (incl. portrait→landscape rotation) |
 | ASUS Zenbook Pro 14 Duo (`UX8402VV`) | ELAN9008 (main OLED) | Intel Serial IO I2C0, PCI `00:15.0` (DID `0x51E8`), BAR above 4 GiB | `0x10` | confirmed working (first Intel-platform device) |
+| Lenovo Miix 320-10ICR (`80XF`) | ELAN `04F3:237C` | Intel Cherry Trail LPSS I2C, PCI `00:18.6` (DID `0x22C6`) | `0x10` | panel confirmed live by TouchProbe; driver untested on hardware |
 | ASUS ProArt P16 (`H7607BA`, NVIDIA N1X, ARM64) | Ilitek `ILTK0001` | MediaTek `NVDA0200` I2C2 @ `0x16BA0000` + APDMA @ `0x16AA0000` | `0x10` | first ARM64 / MediaTek device; `TouchI2cDxe_aa64.efi`; untested on hardware |
 | ASUS ROG Ally 2023 (`RC71L`) | Goodix GT7868Q expected | sweep | sweep | untested sweep profile |
 | ASUS ROG Ally X 2024 (`RC72LA`) | unknown | sweep | sweep | untested sweep profile |

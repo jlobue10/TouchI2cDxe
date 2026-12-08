@@ -10,6 +10,8 @@
     - Steam Deck LCD (Jupiter)  -- FocalTech FTS3528, I2C1 @ 0xFEDC3000, addr 0x38
     - GPD WIN 5 (G1618-05)      -- Novatek NVTK0603,  I2C1 @ 0xFEDC3000, addr 0x01
     - ASUS Zenbook UX8402VV     -- ELAN9008, Intel Serial IO 00:15.0, addr 0x10
+    - Lenovo Miix 320-10ICR     -- ELAN 04F3:237C, Cherry Trail LPSS I2C
+                                   00:18.6, addr 0x10
     - ASUS ProArt P16 H7607BA   -- Ilitek ILTK0001, MediaTek I2C2 @ 0x16BA0000
                                    (+ APDMA @ 0x16AA0000), addr 0x10 (AARCH64)
 
@@ -156,6 +158,20 @@
 //     and descriptor register -- not targeted: rEFInd renders on the main
 //     panel.)
 //
+//   Lenovo Miix 320-10ICR (DMI product 80XF, board LNVNB161216): Intel
+//     Cherry Trail (Atom x5-Z8350). Constants from TouchProbe on the device:
+//     Serial IO I2C at PCI 00:18.6, DID 0x22C6, 32-bit BAR0 0x91929000,
+//     IC_COMP_TYPE 0x44570140; ELAN panel 04F3:237C (version 0x5602) at slave
+//     0x10, HID descriptor register 0x0001 (30-byte descriptor, 681-byte
+//     report descriptor, wMaxInputLength 67); live at UEFI stage with no
+//     bring-up (scenario a). The firmware also publishes an EFI I2C master on
+//     Pci(0x18,0x6). Atom-generation LPSS: private block at BAR0 + 0x800,
+//     100 MHz reference clock (IntelLpss.h). Matched by product only:
+//     LNVNB161216 is a generic Lenovo board name shared by many models, and
+//     baseboard matching is a prefix match. The panel is native portrait
+//     (kernel quirk lcd800x1280_rightside_up for 80XF), so the generic
+//     portrait-on-landscape rotation applies if the matrix reports portrait.
+//
 //   ASUS ProArt P16 H7607BA (NVIDIA N1X, AARCH64):  the first ARM64 device
 //     and the first MediaTek controller. \_SB.I2C2 (NVDA0200 _UID 2) _CRS:
 //     I2C registers Memory32Fixed 0x16BA0000 (4 KiB) and APDMA channel
@@ -230,6 +246,9 @@ STATIC CONST TOUCH_PROFILE  mProfiles[] = {
   { "ASUS Zenbook Pro 14 Duo UX8402VV (ELAN9008)", NULL, "UX8402VV", NULL,
     0, ELAN_I2C_ADDR, 0x0001, 0, 0,
     TouchPlatformIntelLpss, 0x51E8, 0x15, 0x0 },
+  { "Lenovo Miix 320-10ICR (ELAN 04F3:237C)", "80XF", NULL, NULL,
+    0, ELAN_I2C_ADDR, 0x0001, 0, 0,
+    TouchPlatformIntelLpss, 0x22C6, 0x18, 0x6 },
   //
   // MediaTek profile (ARM64): I2cBase is the controller register window,
   // DmaBase its APDMA channel, both from the DSDT. No AOAC, no PCI, no
@@ -255,7 +274,7 @@ STATIC CONST TOUCH_PROFILE  mProfiles[] = {
 
 #define TOUCH_PROFILE_COUNT  ARRAY_SIZE (mProfiles)
 
-#define TOUCH_DRIVER_VERSION  "v16"
+#define TOUCH_DRIVER_VERSION  "v17"
 
 //
 // Poll no faster than every 10 ms (EFI timer units are 100 ns). The final
@@ -1001,6 +1020,20 @@ TouchMtkProbe (
 }
 
 /**
+  DesignWare timing set for an Intel LPSS controller's reference clock, as
+  reported by IntelLpssPrepareI2c (100 MHz on Bay/Cherry Trail, else 133).
+**/
+STATIC
+CONST DW_I2C_TIMING *
+TouchIntelTiming (
+  IN UINT32  ClockHz
+  )
+{
+  return (ClockHz == LPSS_ATOM_I2C_CLOCK_HZ) ? &gDwTimingIntelLpss100M
+                                             : &gDwTimingIntelLpss133M;
+}
+
+/**
   Find the panel: walk positively identified profiles (un-gating only their
   I2C tile and trying the DSDT-confirmed constants), then sweep alternate
   addresses and descriptor registers on those same controllers — or, for an
@@ -1045,7 +1078,8 @@ TouchDetect (
     IdentityMatched = TRUE;
 
     if (Prof->Platform == TouchPlatformIntelLpss) {
-      UINTN  IntelBase;
+      UINTN   IntelBase;
+      UINT32  IntelClockHz;
 
       //
       // Intel path: locate + power the Serial IO PCI function, then the
@@ -1053,13 +1087,14 @@ TouchDetect (
       // bases, no reset GPIO (the ELAN panels declare none in _CRS).
       //
       Status = IntelLpssPrepareI2c (Prof->PciDid, Prof->PciDev,
-                                    Prof->PciFunc, &IntelBase, &Fresh);
+                                    Prof->PciFunc, &IntelBase, &Fresh,
+                                    &IntelClockHz);
       if (!EFI_ERROR (Status) && !DwI2cControllerPresent (IntelBase)) {
         Status = EFI_NO_MAPPING;                 // COMP_TYPE mismatch
       }
       if (!EFI_ERROR (Status)) {
         Status = DwI2cInit (IntelBase, Prof->SlaveAddr,
-                            Fresh ? &gDwTimingIntelLpss133M : NULL);
+                            Fresh ? TouchIntelTiming (IntelClockHz) : NULL);
       }
       if (!EFI_ERROR (Status)) {
         Status = I2cHidReadDescriptor (IntelBase, Prof->HidDescReg,
@@ -1144,9 +1179,11 @@ TouchDetect (
   for (p = 0; p < TOUCH_PROFILE_COUNT; p++) {
     CONST TOUCH_PROFILE  *Prof;
     CONST UINTN          *Bases;
+    CONST DW_I2C_TIMING  *FreshTimingIntel;
     UINTN                ProfBase;
     BOOLEAN              FreshByTile[4];
     UINTN                BaseCount, b;
+    UINT32               ClockHz;
 
     Prof = &mProfiles[p];
     if (!TouchProfileMatchesIdentity (Prof)) {
@@ -1177,6 +1214,7 @@ TouchDetect (
       continue;
     }
     ZeroMem (FreshByTile, sizeof (FreshByTile));
+    FreshTimingIntel = &gDwTimingIntelLpss133M;
     if (Prof->Platform == TouchPlatformIntelLpss) {
       //
       // Alternates only on this profile's own PCI controller (already
@@ -1185,11 +1223,12 @@ TouchDetect (
       //
       if (EFI_ERROR (IntelLpssPrepareI2c (Prof->PciDid, Prof->PciDev,
                                           Prof->PciFunc, &ProfBase,
-                                          &Fresh))) {
+                                          &Fresh, &ClockHz))) {
         continue;
       }
       FreshByTile[0] = Fresh;
       Bases          = &ProfBase;
+      FreshTimingIntel = TouchIntelTiming (ClockHz);
       BaseCount      = 1;
     } else if (Prof->I2cBase != 0) {
       ProfBase  = Prof->I2cBase;
@@ -1217,7 +1256,7 @@ TouchDetect (
       }
       if (Prof->Platform == TouchPlatformIntelLpss) {
         TileFresh   = FreshByTile[0];
-        FreshTiming = &gDwTimingIntelLpss133M;
+        FreshTiming = FreshTimingIntel;
       } else {
         TileFresh   = ((Prof->I2cBase == 0) && (b < 4))
                         ? FreshByTile[b] : FALSE;
